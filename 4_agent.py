@@ -1,10 +1,10 @@
-from langchain_openai import ChatOpenAI
 from langchain_core.tools import tool
 import requests
 from langchain_community.tools import DuckDuckGoSearchRun
 from langchain.agents import create_react_agent, AgentExecutor
 from langchain import hub
 from dotenv import load_dotenv
+from llm_setup import llm
 
 load_dotenv()
 
@@ -20,8 +20,6 @@ def get_weather_data(city: str) -> str:
   response = requests.get(url)
 
   return response.json()
-
-llm = ChatOpenAI()
 
 # Step 2: Pull the ReAct prompt from LangChain Hub
 prompt = hub.pull("hwchase17/react")  # pulls the standard ReAct agent prompt

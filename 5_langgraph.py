@@ -1,5 +1,6 @@
 # pip install -U langgraph langchain-openai pydantic python-dotenv langsmith
 
+import os
 import operator
 from typing import TypedDict, Annotated, List
 
@@ -7,19 +8,28 @@ from dotenv import load_dotenv
 from pydantic import BaseModel, Field
 
 from langsmith import traceable
-from langchain_openai import ChatOpenAI
+from langchain_core.output_parsers import PydanticOutputParser
 from langgraph.graph import StateGraph, START, END
+from llm_setup import llm
 
 # ---------- Setup ----------
 load_dotenv()
-model = ChatOpenAI(model="gpt-4o-mini", temperature=0)
+model = llm
 
 # ---------- Structured schema & model ----------
 class EvaluationSchema(BaseModel):
     feedback: str = Field(description="Detailed feedback for the essay")
     score: int = Field(description="Score out of 10", ge=0, le=10)
 
-structured_model = model.with_structured_output(EvaluationSchema)
+# The local server's tool-calling response isn't OpenAI-compatible (arguments come back
+# as a parsed object instead of a JSON string, which breaks `with_structured_output`), and
+# its json_mode/json_schema response_format 500s. A plain prompt + PydanticOutputParser
+# sidesteps both since it doesn't rely on tool calling.
+output_parser = PydanticOutputParser(pydantic_object=EvaluationSchema)
+
+def evaluate_dimension(instruction: str, essay: str) -> EvaluationSchema:
+    prompt = f"{instruction}\n\n{essay}\n\n{output_parser.get_format_instructions()}"
+    return output_parser.parse(model.invoke(prompt).content)
 
 # ---------- Sample essay ----------
 essay2 = """India and AI Time
@@ -54,29 +64,29 @@ class UPSCState(TypedDict, total=False):
 # ---------- Traced node functions ----------
 @traceable(name="evaluate_language_fn", tags=["dimension:language"], metadata={"dimension": "language"})
 def evaluate_language(state: UPSCState):
-    prompt = (
+    out = evaluate_dimension(
         "Evaluate the language quality of the following essay and provide feedback "
-        "and assign a score out of 10.\n\n" + state["essay"]
+        "and assign a score out of 10.",
+        state["essay"],
     )
-    out = structured_model.invoke(prompt)
     return {"language_feedback": out.feedback, "individual_scores": [out.score]}
 
 @traceable(name="evaluate_analysis_fn", tags=["dimension:analysis"], metadata={"dimension": "analysis"})
 def evaluate_analysis(state: UPSCState):
-    prompt = (
+    out = evaluate_dimension(
         "Evaluate the depth of analysis of the following essay and provide feedback "
-        "and assign a score out of 10.\n\n" + state["essay"]
+        "and assign a score out of 10.",
+        state["essay"],
     )
-    out = structured_model.invoke(prompt)
     return {"analysis_feedback": out.feedback, "individual_scores": [out.score]}
 
 @traceable(name="evaluate_thought_fn", tags=["dimension:clarity"], metadata={"dimension": "clarity_of_thought"})
 def evaluate_thought(state: UPSCState):
-    prompt = (
+    out = evaluate_dimension(
         "Evaluate the clarity of thought of the following essay and provide feedback "
-        "and assign a score out of 10.\n\n" + state["essay"]
+        "and assign a score out of 10.",
+        state["essay"],
     )
-    out = structured_model.invoke(prompt)
     return {"clarity_feedback": out.feedback, "individual_scores": [out.score]}
 
 @traceable(name="final_evaluation_fn", tags=["aggregate"])
@@ -120,7 +130,7 @@ if __name__ == "__main__":
             "tags": ["essay", "langgraph", "evaluation"],
             "metadata": {
                 "essay_length": len(essay2),
-                "model": "gpt-4o-mini",
+                "model": os.getenv("CUSTOM_API_MODEL_NAME", "llama-3.1-8b-instruct"),
                 "dimensions": ["language", "analysis", "clarity"],
             },
         },
